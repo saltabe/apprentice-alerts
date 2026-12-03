@@ -1,12 +1,9 @@
 name: Daily alert
 
-# Scheduled here again: alerts stopped going out after the switch to a Render
-# Cron Job. If that job ever runs too, the later run of the day finds no new
-# ads (they're deduped by edit_id), so nobody gets a duplicate email.
+# scheduling moved to a Render Cron Job for more precise timing - kept as
+# workflow_dispatch only, for manual testing
 
 on:
-  schedule:
-    - cron: "7 15 * * *" # ~10:07am EST / 11:07am EDT, matching Salon Apprentice's own send time; GitHub runs schedules late, worst at the top of the hour
   workflow_dispatch:
 
 jobs:
@@ -20,11 +17,3 @@ jobs:
             -X POST \
             -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
             https://apprentice.saltable.fyi/run-daily-alert
-
-  workflow-keepalive:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - uses: liskin/gh-workflow-keepalive@v1
