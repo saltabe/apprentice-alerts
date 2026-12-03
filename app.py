@@ -3,6 +3,8 @@
 # process, triggered by the /run-daily-alert route.
 
 import os
+import sys
+import threading
 
 import requests
 from dotenv import load_dotenv
@@ -155,26 +157,41 @@ def run_daily_alert():
     if not secret or secret != os.environ.get("CRON_SECRET"):
         return "forbidden", 403
 
+    # the scrape takes ~40s, longer than gunicorn's 30s request timeout,
+    # which was killing the job mid-run - so run it in the background and
+    # answer right away. The healthcheck ping is now the only record of
+    # whether it actually worked.
+    if not _alert_lock.acquire(blocking=False):
+        return "already running", 409
+
+    threading.Thread(target=_run_alert_job).start()
+
+    return "started", 202
+
+
+_alert_lock = threading.Lock()
+
+
+def _ping_healthcheck(suffix=""):
     healthcheck_url = os.environ.get("HEALTHCHECK_URL")
 
+    if not healthcheck_url:
+        return
+
+    try:
+        requests.get(healthcheck_url + suffix, timeout=10)
+    except requests.RequestException:
+        # don't let a healthcheck ping blip turn into a job failure
+        pass
+
+
+def _run_alert_job():
     try:
         daily_alert.main()
     except Exception as e:
-        if healthcheck_url:
-            try:
-                requests.get(healthcheck_url + "/fail", timeout=10)
-            except requests.RequestException:
-                pass
-        # this endpoint is gated by CRON_SECRET, not public-facing, so it's
-        # safe to return the actual error instead of a bare 500
-        return f"error: {e}", 500
-
-    if healthcheck_url:
-        try:
-            requests.get(healthcheck_url, timeout=10)
-        except requests.RequestException:
-            # the alert already succeeded; don't fail the whole request
-            # just because the healthcheck ping itself had a blip
-            pass
-
-    return "ok", 200
+        print(f"Daily alert failed: {e}", file=sys.stderr)
+        _ping_healthcheck("/fail")
+    else:
+        _ping_healthcheck()
+    finally:
+        _alert_lock.release()

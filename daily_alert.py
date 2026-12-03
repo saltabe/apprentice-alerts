@@ -1,6 +1,6 @@
 # Entry point for the daily job: scrape -> match against subscriptions -> email.
-# Called by app.py's /run-daily-alert route (triggered on a schedule by the
-# GitHub Actions workflow), since the app process is the only one with access
+# Called by app.py's /run-daily-alert route (triggered daily by a Render
+# Cron Job, in a background thread), since the app process is the only one with access
 # to the persistent disk the database lives on.
 
 import sys
@@ -63,6 +63,8 @@ def _get_relevant_users(conn, ads):
 
 
 def _send_alerts(matches):
+    failed = []
+
     for email, ads in matches.items():
         try:
             mailer.write_email(email, ads)
@@ -70,6 +72,12 @@ def _send_alerts(matches):
             # one bad address or a transient SMTP error shouldn't stop
             # everyone else in the batch from getting their alert
             print(f"Failed to send alert to {email}: {e}", file=sys.stderr)
+            failed.append(email)
+
+    # but once everyone's been tried, fail the run so the healthcheck
+    # hears about it instead of the errors only living in the logs
+    if failed:
+        raise RuntimeError(f"{len(failed)} of {len(matches)} alert emails failed to send")
 
 
 def main():

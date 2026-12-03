@@ -79,7 +79,9 @@ CITY_LABELS = {
 
 def _get_soup(url, header_info=""):
     headers = {"user-agent": header_info}
-    req = requests.get(url, headers=headers)
+    # without a timeout, one hung request would stall the whole job forever
+    req = requests.get(url, headers=headers, timeout=30)
+    req.raise_for_status()
 
     src = req.text
     soup = BeautifulSoup(src, "html.parser")
