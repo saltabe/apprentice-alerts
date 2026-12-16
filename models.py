@@ -101,6 +101,20 @@ def insert_ad(conn, edit_id, city, title, service_type, fee, salon, neighborhood
     """, (edit_id, city, title, service_type, fee, salon, neighborhood, next_service_date))
 
 
+def update_ad(conn, edit_id, city, title, service_type, fee, salon, neighborhood, next_service_date):
+    conn.execute("""
+        UPDATE ads
+        SET city = ?
+            , title = ?
+            , service_type = ?
+            , fee = ?
+            , salon = ?
+            , neighborhood = ?
+            , next_service_date = ?
+        WHERE edit_id = ?
+    """, (city, title, service_type, fee, salon, neighborhood, next_service_date, edit_id))
+
+
 def select_ad(conn, edit_id):
     return conn.execute("SELECT * FROM ads WHERE edit_id = ?", (edit_id,)).fetchone()
 

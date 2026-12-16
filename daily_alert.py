@@ -14,23 +14,50 @@ def _build_tables(conn):
     models.init_db(conn)
 
 
+def _searchable(ad):
+    return f"{ad['title']} {ad['service_type']}".lower()
+
+
 def _filter_ads(conn, ads):
-    return [ad for ad in ads if not models.select_ad(conn, ad["edit_id"])]
+    # salons reuse a listing (same edit_id) and rewrite it for a different
+    # offering, so a listing counts as new when it's never been seen OR its
+    # title/service type changed since. Returns (ad, previous) pairs, with
+    # previous None for a never-seen listing.
+    fresh = []
 
-
-def _save_ads(conn, ads):
     for ad in ads:
-        models.insert_ad(conn, **ad)
+        stored = models.select_ad(conn, ad["edit_id"])
+
+        if stored is None:
+            fresh.append((ad, None))
+        elif _searchable(stored) != _searchable(ad):
+            fresh.append((ad, dict(stored)))
+
+    return fresh
+
+
+def _save_ads(conn, fresh):
+    for ad, previous in fresh:
+        if previous is None:
+            models.insert_ad(conn, **ad)
+        else:
+            models.update_ad(conn, **ad)
 
     conn.commit()
 
 
-def _get_relevant_users(conn, ads):
+def _keywords_match(data, text):
+    # a user with no include keywords matches everything in their city
+    # (subject to exclude), per the "exclude only" signup case
+    included = not data["include"] or any(kw in text for kw in data["include"])
+    excluded = any(kw in text for kw in data["exclude"])
+
+    return included and not excluded
+
+
+def _get_relevant_users(conn, fresh):
     users = models.select_all_users(conn)
 
-    # group each subscriber's city and keywords (by type); a user with no
-    # include keywords matches every ad in their city (subject to exclude),
-    # per the "exclude only" signup case
     user_keywords = {}
     for row in users:
         data = user_keywords.setdefault(row["email"], {"city": row["city"], "include": [], "exclude": []})
@@ -38,24 +65,23 @@ def _get_relevant_users(conn, ads):
 
     matches = {}
 
-    for ad in ads:
-        searchable = f"{ad['title']} {ad['service_type']}".lower()
-
+    for ad, previous in fresh:
         for email, data in user_keywords.items():
             if data["city"] != ad["city"]:
                 continue
 
-            includes = data["include"]
-            excludes = data["exclude"]
+            if not _keywords_match(data, _searchable(ad)):
+                continue
 
-            included = not includes or any(kw in searchable for kw in includes)
-            excluded = any(kw in searchable for kw in excludes)
+            # a rewritten listing only alerts someone it newly matches, so
+            # date-only edits ("Saturday, Dec. 19") don't re-alert weekly
+            if previous is not None and _keywords_match(data, _searchable(previous)):
+                continue
 
-            if included and not excluded:
-                matches.setdefault(email, [])
+            matches.setdefault(email, [])
 
-                if ad not in matches[email]:
-                    matches[email].append(ad)
+            if ad not in matches[email]:
+                matches[email].append(ad)
 
     return matches
 
@@ -106,12 +132,13 @@ def main():
         # or blocked us), not that there's nothing posted anywhere
         raise AlertRunError("scraped 0 listings across all cities", details)
 
-    ads = _filter_ads(conn, all_ads)
-    details["new_ids"] = sorted(int(ad["edit_id"]) for ad in ads)
+    fresh = _filter_ads(conn, all_ads)
+    details["new_ids"] = sorted(int(ad["edit_id"]) for ad, previous in fresh if previous is None)
+    details["changed_ids"] = sorted(int(ad["edit_id"]) for ad, previous in fresh if previous is not None)
 
-    _save_ads(conn, ads)
+    _save_ads(conn, fresh)
 
-    matches = _get_relevant_users(conn, ads)
+    matches = _get_relevant_users(conn, fresh)
     details["matched"] = {_mask(email): [int(ad["edit_id"]) for ad in m] for email, m in matches.items()}
 
     failures = _send_alerts(matches)
