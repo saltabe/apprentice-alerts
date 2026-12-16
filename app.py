@@ -185,7 +185,12 @@ def status():
         run["details"] = json.loads(run["details"]) if run["details"] else None
         runs.append(run)
 
-    return {"runs": runs}
+    # ?ad=<edit_id> also shows that listing as the job first stored it, to
+    # answer "why wasn't this one sent?"
+    ad_id = request.args.get("ad")
+    ad = models.select_ad(models.get_connection(), ad_id) if ad_id else None
+
+    return {"runs": runs, "ad": dict(ad) if ad else None}
 
 
 _alert_lock = threading.Lock()
