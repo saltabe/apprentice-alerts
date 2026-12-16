@@ -156,7 +156,7 @@ def _send_email(email, subject, plain_body, html_body):
     msg.set_content(plain_body)
     msg.add_alternative(html_body, subtype="html")
 
-    with smtplib.SMTP(os.environ.get("SMTP_HOST"), int(os.environ.get("SMTP_PORT"))) as server:
+    with smtplib.SMTP(os.environ.get("SMTP_HOST"), int(os.environ.get("SMTP_PORT")), timeout=30) as server:
         server.starttls()
         server.login(os.environ.get("SMTP_USERNAME"), os.environ.get("SMTP_PASSWORD"))
         server.send_message(msg)

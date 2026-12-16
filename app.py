@@ -2,9 +2,10 @@
 # daily_alert.py (the actual scrape-and-email job) runs inside this same
 # process, triggered by the /run-daily-alert route.
 
+import json
 import os
-import sys
 import threading
+import traceback
 
 import requests
 from dotenv import load_dotenv
@@ -150,23 +151,41 @@ def update():
         return _render_manage_page(email, city, include_keywords, exclude_keywords, token)
 
 
-@app.route("/run-daily-alert", methods=["POST"])
-def run_daily_alert():
+def _has_cron_secret():
     secret = request.headers.get("X-Cron-Secret")
 
-    if not secret or secret != os.environ.get("CRON_SECRET"):
+    return bool(secret) and secret == os.environ.get("CRON_SECRET")
+
+
+@app.route("/run-daily-alert", methods=["POST"])
+def run_daily_alert():
+    if not _has_cron_secret():
         return "forbidden", 403
 
     # the scrape takes ~40s, longer than gunicorn's 30s request timeout,
     # which was killing the job mid-run - so run it in the background and
-    # answer right away. The healthcheck ping is now the only record of
-    # whether it actually worked.
+    # answer right away with the run's id; /status shows how it went
     if not _alert_lock.acquire(blocking=False):
         return "already running", 409
 
-    threading.Thread(target=_run_alert_job).start()
+    run_id = models.start_run(models.get_connection())
+    threading.Thread(target=_run_alert_job, args=(run_id,)).start()
 
-    return "started", 202
+    return {"run_id": run_id}, 202
+
+
+@app.route("/status")
+def status():
+    if not _has_cron_secret():
+        return "forbidden", 403
+
+    runs = []
+    for row in models.select_runs(models.get_connection(), 10):
+        run = dict(row)
+        run["details"] = json.loads(run["details"]) if run["details"] else None
+        runs.append(run)
+
+    return {"runs": runs}
 
 
 _alert_lock = threading.Lock()
@@ -185,13 +204,21 @@ def _ping_healthcheck(suffix=""):
         pass
 
 
-def _run_alert_job():
+def _run_alert_job(run_id):
+    conn = models.get_connection()
+
     try:
-        daily_alert.main()
-    except Exception as e:
-        print(f"Daily alert failed: {e}", file=sys.stderr)
+        details = daily_alert.main()
+    except daily_alert.AlertRunError as e:
+        models.finish_run(conn, run_id, "failed", json.dumps(e.details), str(e))
         _ping_healthcheck("/fail")
+    except BaseException:
+        # BaseException too, so a run killed by the server is still marked
+        models.finish_run(conn, run_id, "failed", None, traceback.format_exc())
+        _ping_healthcheck("/fail")
+        raise
     else:
+        models.finish_run(conn, run_id, "ok", json.dumps(details))
         _ping_healthcheck()
     finally:
         _alert_lock.release()

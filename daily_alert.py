@@ -1,7 +1,7 @@
 # Entry point for the daily job: scrape -> match against subscriptions -> email.
 # Called by app.py's /run-daily-alert route (triggered daily by a Render
-# Cron Job, in a background thread), since the app process is the only one with access
-# to the persistent disk the database lives on.
+# Cron Job; runs in a background thread), since the app process is the only
+# one with access to the persistent disk the database lives on.
 
 import sys
 
@@ -14,9 +14,7 @@ def _build_tables(conn):
     models.init_db(conn)
 
 
-def _filter_ads(conn):
-    ads = scraper.loop_cities()
-
+def _filter_ads(conn, ads):
     return [ad for ad in ads if not models.select_ad(conn, ad["edit_id"])]
 
 
@@ -62,8 +60,22 @@ def _get_relevant_users(conn, ads):
     return matches
 
 
+class AlertRunError(RuntimeError):
+    # carries what the run did so far, so a failed run is still recorded
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
+
+
+def _mask(email):
+    # the status page is secret-gated, but there's no need to store full
+    # subscriber addresses in a second place
+    name, _, domain = email.partition("@")
+    return f"{name[:2]}***@{domain}"
+
+
 def _send_alerts(matches):
-    failed = []
+    failures = {}
 
     for email, ads in matches.items():
         try:
@@ -72,23 +84,44 @@ def _send_alerts(matches):
             # one bad address or a transient SMTP error shouldn't stop
             # everyone else in the batch from getting their alert
             print(f"Failed to send alert to {email}: {e}", file=sys.stderr)
-            failed.append(email)
+            failures[_mask(email)] = repr(e)
 
-    # but once everyone's been tried, fail the run so the healthcheck
-    # hears about it instead of the errors only living in the logs
-    if failed:
-        raise RuntimeError(f"{len(failed)} of {len(matches)} alert emails failed to send")
+    return failures
 
 
 def main():
+    # returns what the run did; raises if something that should have
+    # happened didn't, so the run is recorded as failed
     conn = models.get_connection()
     _build_tables(conn)
 
-    ads = _filter_ads(conn)
+    all_ads = scraper.loop_cities()
+
+    details = {"scraped_per_city": {}, "scraped_ids": sorted(int(ad["edit_id"]) for ad in all_ads)}
+    for ad in all_ads:
+        details["scraped_per_city"][ad["city"]] = details["scraped_per_city"].get(ad["city"], 0) + 1
+
+    if not all_ads:
+        # every city coming back empty means the scrape broke (site changed
+        # or blocked us), not that there's nothing posted anywhere
+        raise AlertRunError("scraped 0 listings across all cities", details)
+
+    ads = _filter_ads(conn, all_ads)
+    details["new_ids"] = sorted(int(ad["edit_id"]) for ad in ads)
+
     _save_ads(conn, ads)
 
     matches = _get_relevant_users(conn, ads)
-    _send_alerts(matches)
+    details["matched"] = {_mask(email): [int(ad["edit_id"]) for ad in m] for email, m in matches.items()}
+
+    failures = _send_alerts(matches)
+    details["send_failures"] = failures
+
+    # once everyone's been tried, a failed send fails the run
+    if failures:
+        raise AlertRunError(f"{len(failures)} of {len(matches)} alert emails failed to send", details)
+
+    return details
 
 
 if __name__ == "__main__":

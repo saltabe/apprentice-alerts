@@ -14,6 +14,7 @@ def get_connection():
 def init_db(conn):
     _create_users_table(conn)
     _create_ads_table(conn)
+    _create_runs_table(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -102,3 +103,47 @@ def insert_ad(conn, edit_id, city, title, service_type, fee, salon, neighborhood
 
 def select_ad(conn, edit_id):
     return conn.execute("SELECT * FROM ads WHERE edit_id = ?", (edit_id,)).fetchone()
+
+
+# ---------------------------------------------------------------------------
+# Runs table - one row per daily alert run, so what each run actually did
+# can be read back from outside (see app.py's /status)
+# ---------------------------------------------------------------------------
+
+def _create_runs_table(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT
+            , started_at TEXT
+            , finished_at TEXT
+            , status TEXT
+            , details TEXT
+            , error TEXT
+            )
+    """)
+    conn.commit()
+
+
+def start_run(conn):
+    cur = conn.execute(
+        "INSERT INTO runs (started_at, status) VALUES (datetime('now'), 'running')"
+    )
+    conn.commit()
+
+    return cur.lastrowid
+
+
+def finish_run(conn, run_id, status, details=None, error=None):
+    conn.execute("""
+        UPDATE runs
+        SET finished_at = datetime('now')
+            , status = ?
+            , details = ?
+            , error = ?
+        WHERE id = ?
+    """, (status, details, error, run_id))
+    conn.commit()
+
+
+def select_runs(conn, limit):
+    return conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
